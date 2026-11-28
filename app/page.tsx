@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import FinanceDashboard, { financePresets } from "@/components/ui/finance-dashboard";
+import { createDemoStore, createLocalStore, pendingStore, type FinanceStore } from "@/lib/finance";
 
 const base = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 
@@ -22,6 +23,13 @@ function useSystemTheme() {
 
 export default function Home() {
   const dark = useSystemTheme();
-  return <FinanceDashboard workspaceName="KTmorgan" colors={financePresets.blue} initialTheme={dark ? "dark" : "light"}
-    backgroundImage={`${base}/bg.svg`} backgroundCredit={undefined} />;
+  // `?demo` opens the example account (separate storage); anything else is the visitor's own account.
+  const [mode, setMode] = useState<{ demo: boolean; store: FinanceStore } | null>(null);
+  useEffect(() => {
+    const demo = new URLSearchParams(location.search).has("demo");
+    setMode({ demo, store: demo ? createDemoStore() : createLocalStore() });
+  }, []);
+  return <FinanceDashboard workspaceName="KTmorgan" workspaceLabel={mode?.demo ? "Conta de exemplo" : "Finanças pessoais"}
+    store={mode?.store ?? pendingStore} demo={mode?.demo} demoHref={mode?.demo ? undefined : `${base}/?demo`} exitDemoHref={`${base}/`}
+    colors={financePresets.blue} initialTheme={dark ? "dark" : "light"} backgroundImage={`${base}/bg.svg`} backgroundCredit={undefined} />;
 }

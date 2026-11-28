@@ -112,26 +112,30 @@ export function isTx(t: unknown): t is Transaction {
     && /^\d{4}-\d{2}-\d{2}$/.test(x.date) && typeof x.category === "string";
 }
 
-/** Stores everything in this browser's localStorage. */
-export function createLocalStore(key = "ktmorgan-finance"): FinanceStore {
+/** Stores everything in this browser's localStorage. `seed` fills it the first time (nothing saved yet). */
+export function createLocalStore(key = "ktmorgan-finance", options: { label?: string; seed?: () => FinanceData } = {}): FinanceStore {
   let data: FinanceData = { transactions: [], budgets: { ...defaultBudgets } };
   const listeners = new Set<(d: FinanceData) => void>();
   let loaded = false;
   let storageOk = true;
 
+  const persist = () => { try { localStorage.setItem(key, JSON.stringify(data)); } catch { storageOk = false; } };
   const load = () => {
     if (loaded) return;
     loaded = true;
-    try { data = sanitize(JSON.parse(localStorage.getItem(key) ?? "null")); } catch { storageOk = false; }
+    let raw: string | null = null;
+    try { raw = localStorage.getItem(key); } catch { storageOk = false; }
+    if (raw === null && options.seed) { data = sanitize(options.seed()); persist(); return; }
+    try { data = sanitize(JSON.parse(raw ?? "null")); } catch { storageOk = false; }
   };
   const commit = async (next: FinanceData) => {
     data = next;
-    try { localStorage.setItem(key, JSON.stringify(data)); } catch { storageOk = false; }
+    persist();
     listeners.forEach(fn => fn(data));
   };
 
   return {
-    label: "Salvo neste navegador",
+    label: options.label ?? "Salvo neste navegador",
     subscribe(onData, onStatus) {
       load();
       listeners.add(onData);
@@ -155,45 +159,122 @@ export function createLocalStore(key = "ktmorgan-finance"): FinanceStore {
   };
 }
 
-/** Six months of believable example data ending today. */
+/** The example account: its own storage key, filled with a year of data the first time. */
+export const createDemoStore = () =>
+  createLocalStore("ktmorgan-finance-demo", { label: "Conta de exemplo (salva neste navegador)", seed: () => sampleData() });
+
+/** Placeholder that stays in "loading" while the real store is chosen. */
+export const pendingStore: FinanceStore = {
+  label: "Conectando…",
+  subscribe: (_onData, onStatus) => { onStatus("loading"); return () => {}; },
+  upsertTransaction: async () => {}, deleteTransaction: async () => {}, saveBudgets: async () => {}, replaceAll: async () => {},
+};
+
+export const demoBudgets: Budgets = {
+  moradia: 2900, alimentacao: 2200, transporte: 1100, saude: 750, lazer: 800,
+  compras: 900, educacao: 400, assinaturas: 220, contas: 650, outros: 450,
+};
+
+/** Twelve months of believable example data ending today (about 700 entries, every category, seasonal events). */
 export function sampleData(today = new Date()): FinanceData {
   let seed = 20261128;
   const rand = () => (seed = seed * 16807 % 2147483647) / 2147483647;
   const between = (a: number, b: number) => Math.round((a + rand() * (b - a)) * 100) / 100;
+  const pick = <T,>(list: T[]) => list[Math.floor(rand() * list.length)];
+  const day = () => 1 + Math.floor(rand() * 28);
   const txs: Transaction[] = [];
   const pad = (n: number) => String(n).padStart(2, "0");
-  const add = (y: number, m: number, d: number, type: TxType, amount: number, description: string, category: string, method: string) => {
+  let y = 0, m = 0;
+  const add = (d: number, type: TxType, amount: number, description: string, category: string, method: string) => {
     const date = new Date(y, m, d);
     if (date > today || date.getMonth() !== ((m % 12) + 12) % 12) return;
-    txs.push({ id: newId() + txs.length, type, amount, description, category, method,
+    txs.push({ id: `ex${txs.length.toString(36)}${Math.floor(rand() * 1e6).toString(36)}`, type, amount: Math.round(amount * 100) / 100, description, category, method,
       date: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` });
   };
+  const exp = (d: number, amount: number, description: string, category: string, method = "Cartão de crédito") => add(d, "expense", amount, description, category, method);
+  const inc = (d: number, amount: number, description: string, category: string, method = "Transferência") => add(d, "income", amount, description, category, method);
 
-  for (let back = 5; back >= 0; back--) {
+  for (let back = 11; back >= 0; back--) {
     const first = new Date(today.getFullYear(), today.getMonth() - back, 1);
-    const y = first.getFullYear(), m = first.getMonth();
-    add(y, m, 5, "income", 7800, "Salário", "salario", "Transferência");
-    if (rand() > .35) add(y, m, 12 + Math.floor(rand() * 10), "income", between(900, 2600), "Projeto freelance", "freelance", "Pix");
-    add(y, m, 20, "income", between(60, 140), "Rendimento CDB", "investimentos", "Transferência");
-    add(y, m, 10, "expense", 2200, "Aluguel", "moradia", "Boleto");
-    add(y, m, 10, "expense", 380, "Condomínio", "moradia", "Boleto");
-    add(y, m, 8, "expense", between(140, 260), "Conta de luz", "contas", "Pix");
-    add(y, m, 9, "expense", 119.9, "Internet", "contas", "Cartão de crédito");
-    add(y, m, 15, "expense", 69.9, "Plano de celular", "contas", "Cartão de crédito");
-    add(y, m, 3, "expense", 55.9, "Netflix", "assinaturas", "Cartão de crédito");
-    add(y, m, 3, "expense", 21.9, "Spotify", "assinaturas", "Cartão de crédito");
-    add(y, m, 18, "expense", 39.9, "iCloud + apps", "assinaturas", "Cartão de crédito");
-    add(y, m, 7, "expense", 129.9, "Academia", "saude", "Cartão de débito");
-    add(y, m, 6, "expense", 289, "Curso online", "educacao", "Cartão de crédito");
-    for (const d of [2, 9, 16, 23, 29]) add(y, m, d, "expense", between(180, 420), "Supermercado", "alimentacao", "Cartão de débito");
-    for (let i = 0; i < 6; i++) add(y, m, 1 + Math.floor(rand() * 28), "expense", between(28, 140), ["iFood", "Restaurante", "Padaria", "Almoço trabalho"][i % 4], "alimentacao", i % 2 ? "Pix" : "Cartão de crédito");
-    for (let i = 0; i < 7; i++) add(y, m, 1 + Math.floor(rand() * 28), "expense", between(14, 48), "Uber", "transporte", "Cartão de crédito");
-    add(y, m, 4, "expense", between(220, 320), "Gasolina", "transporte", "Cartão de crédito");
-    add(y, m, 19, "expense", between(180, 280), "Gasolina", "transporte", "Cartão de crédito");
-    for (let i = 0; i < 3; i++) add(y, m, 1 + Math.floor(rand() * 28), "expense", between(40, 220), ["Cinema", "Bar com amigos", "Show"][i], "lazer", "Pix");
-    for (let i = 0; i < 2; i++) add(y, m, 1 + Math.floor(rand() * 28), "expense", between(60, 480), ["Roupas", "Eletrônicos", "Casa e decoração"][Math.floor(rand() * 3)], "compras", "Cartão de crédito");
-    if (rand() > .5) add(y, m, 1 + Math.floor(rand() * 28), "expense", between(35, 190), "Farmácia", "saude", "Cartão de débito");
-    if (rand() > .6) add(y, m, 1 + Math.floor(rand() * 28), "expense", between(30, 160), "Presente", "outros", "Pix");
+    y = first.getFullYear(); m = first.getMonth();
+    const month = m + 1;
+    const salary = back <= 5 ? 8400 : 7800;
+
+    // Receitas
+    inc(5, salary, back === 5 ? "Salário (com reajuste)" : "Salário", "salario");
+    if (month === 11) inc(28, salary / 2, "13º salário (1ª parcela)", "salario");
+    if (month === 12) inc(18, salary / 2, "13º salário (2ª parcela)", "salario");
+    if (month === 7) inc(1, 2800, "1/3 de férias", "salario");
+    for (let i = 0, n = Math.floor(rand() * 3); i < n; i++) inc(day(), between(600, 3200), pick(["Projeto freelance", "Site para cliente", "Consultoria", "Design de logo"]), "freelance", "Pix");
+    inc(20, between(70, 170), "Rendimento CDB", "investimentos");
+    inc(15, between(45, 95), "Dividendos FIIs", "investimentos");
+    if (rand() > .7) inc(day(), between(80, 650), pick(["Venda no OLX", "Venda de roupas usadas", "Venda de bicicleta"]), "outras-receitas", "Pix");
+    if (rand() > .75) inc(day(), between(40, 320), "Reembolso da empresa", "outras-receitas");
+    if (rand() > .6) inc(day(), between(8, 45), "Cashback do cartão", "outras-receitas");
+
+    // Moradia
+    exp(10, 2200, "Aluguel", "moradia", "Boleto");
+    exp(10, 380, "Condomínio", "moradia", "Boleto");
+    if (month >= 2 && month <= 11) exp(12, 168.4, `IPTU (parcela ${month - 1}/10)`, "moradia", "Boleto");
+    if (rand() > .7) exp(day(), between(120, 480), pick(["Encanador", "Material de construção", "Conserto da máquina de lavar", "Chaveiro"]), "moradia", "Pix");
+
+    // Contas
+    exp(8, between(150, 290), "Conta de luz", "contas", "Pix");
+    exp(8, between(70, 125), "Conta de água", "contas", "Pix");
+    exp(9, 119.9, "Internet fibra", "contas");
+    exp(15, 69.9, "Plano de celular", "contas");
+    if (month % 2 === 0) exp(14, between(98, 128), "Botijão de gás", "contas", "Dinheiro");
+
+    // Alimentação
+    for (const d of [2, 9, 16, 23, 30]) exp(d, between(190, 460), pick(["Supermercado", "Supermercado", "Atacadão"]), "alimentacao", "Cartão de débito");
+    for (const d of [6, 20]) exp(d, between(38, 92), "Feira", "alimentacao", "Dinheiro");
+    for (let i = 0, n = 4 + Math.floor(rand() * 5); i < n; i++) exp(day(), between(35, 98), "iFood", "alimentacao");
+    for (let i = 0, n = 2 + Math.floor(rand() * 3); i < n; i++) exp(day(), between(60, 230), pick(["Restaurante", "Pizzaria", "Japonês", "Churrascaria", "Hamburgueria"]), "alimentacao", "Pix");
+    for (let i = 0, n = 3 + Math.floor(rand() * 3); i < n; i++) exp(day(), between(9, 34), pick(["Padaria", "Café", "Almoço no trabalho"]), "alimentacao", "Cartão de débito");
+
+    // Transporte
+    for (let i = 0, n = 5 + Math.floor(rand() * 5); i < n; i++) exp(day(), between(14, 52), pick(["Uber", "Uber", "99"]), "transporte");
+    exp(4, between(210, 330), "Gasolina", "transporte");
+    exp(19, between(190, 310), "Gasolina", "transporte");
+    exp(25, 189, "Seguro do carro", "transporte");
+    for (let i = 0, n = Math.floor(rand() * 3); i < n; i++) exp(day(), between(15, 42), "Estacionamento", "transporte", "Pix");
+    if (month >= 1 && month <= 3) exp(20, 618.5, `IPVA (parcela ${month}/3)`, "transporte", "Boleto");
+    if (month === 6) exp(17, 890, "Revisão do carro", "transporte");
+
+    // Saúde
+    exp(7, 129.9, "Academia", "saude", "Cartão de débito");
+    exp(3, 489, "Plano de saúde", "saude", "Boleto");
+    for (let i = 0, n = Math.floor(rand() * 3); i < n; i++) exp(day(), between(28, 160), "Farmácia", "saude", "Cartão de débito");
+    if (rand() > .75) exp(day(), between(220, 420), pick(["Consulta médica", "Dentista", "Exames de laboratório"]), "saude", "Pix");
+
+    // Lazer
+    for (let i = 0, n = 2 + Math.floor(rand() * 3); i < n; i++) exp(day(), between(35, 240), pick(["Cinema", "Bar com amigos", "Show", "Jogo de futebol", "Boliche", "Parque"]), "lazer", "Pix");
+    if (month === 7) { exp(3, 1240, "Passagens aéreas (férias)", "lazer"); exp(12, 1860, "Hotel (férias)", "lazer"); exp(14, 420, "Passeios na viagem", "lazer"); }
+    if (month === 12) { exp(24, 380, "Ceia de Natal", "lazer", "Pix"); exp(31, 450, "Réveillon", "lazer", "Pix"); }
+    if (month === 2) exp(day(), 260, "Carnaval", "lazer", "Pix");
+
+    // Compras
+    for (let i = 0, n = 1 + Math.floor(rand() * 3); i < n; i++) exp(day(), between(60, 520), pick(["Roupas", "Tênis", "Casa e decoração", "Utensílios de cozinha", "Eletrônicos"]), "compras");
+    if (month === 11) { exp(27, 2899, "Smart TV (Black Friday)", "compras"); exp(27, 349, "Fone bluetooth (Black Friday)", "compras"); }
+    if (month === 12) for (const [d, v, who] of [[15, 180, "mãe"], [16, 150, "pai"], [18, 120, "irmã"], [19, 90, "amigo secreto"]] as const) exp(d, v, `Presente de Natal (${who})`, "compras");
+
+    // Educação
+    exp(6, 289, "Curso de inglês", "educacao");
+    if (rand() > .5) exp(day(), between(39, 120), pick(["Livro", "E-book", "Curso online"]), "educacao");
+
+    // Assinaturas
+    exp(3, 55.9, "Netflix", "assinaturas");
+    exp(3, 21.9, "Spotify", "assinaturas");
+    exp(11, 14.9, "iCloud", "assinaturas");
+    exp(14, 19.9, "Amazon Prime", "assinaturas");
+    exp(22, 24.9, "YouTube Premium", "assinaturas");
+    if (back <= 3) exp(17, 43.9, "Disney+", "assinaturas");
+
+    // Outros
+    exp(13, 175, "Ração do cachorro", "outros", "Cartão de débito");
+    exp(day(), 60, "Cabeleireiro", "outros", "Pix");
+    if (rand() > .65) exp(day(), between(150, 380), "Veterinário", "outros", "Pix");
+    if (rand() > .7) exp(day(), between(40, 150), pick(["Presente de aniversário", "Doação", "Lavanderia"]), "outros", "Pix");
   }
-  return { transactions: txs, budgets: { ...defaultBudgets } };
+  return { transactions: txs, budgets: { ...demoBudgets } };
 }

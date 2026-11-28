@@ -75,6 +75,12 @@ export interface FinanceDashboardProps {
   panelFrost?: number;
   initialTheme?: "light" | "dark";
   colors?: FinanceColors;
+  /** Shows the example-account banner and a "Restaurar exemplo" action. */
+  demo?: boolean;
+  /** Link that opens the example account (shown on the empty state and in the footer). */
+  demoHref?: string;
+  /** Link that leaves the example account. */
+  exitDemoHref?: string;
 }
 
 const studioPhoto = "https://cdn.21st.dev/assets/mirror/ea/ea9270b3b7246283219ac52fa77a1213e9d1efb285d76348d3620609ba6cefa7.jpg";
@@ -317,6 +323,9 @@ const styles = `
 .gd-start p { color: var(--gd-muted); font-size: 13px; margin-top: 5px; max-inline-size: 60ch; line-height: 1.45; }
 .gd-start-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .gd-loading { padding: 40px 4px; color: var(--gd-muted); font-size: 13px; }
+.gd-demo-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 16px; margin-block-end: 16px; padding: 9px 12px; border-radius: 12px; font-size: 12px; background: color-mix(in srgb, var(--gd-accent) 12%, var(--gd-inner)); border: 1px solid color-mix(in srgb, var(--gd-accent) 30%, transparent); }
+.gd-demo-actions { display: inline-flex; gap: 14px; }
+a.gd-secondary, a.gd-pill { text-decoration: none; }
 
 .gd-dock { position: absolute; z-index: 3; display: flex; align-items: center; gap: 3px; padding: 4px; border-radius: 999px; }
 .gd-dock-side { flex-direction: column; left: -24px; top: clamp(66px, 16vh, 153px); }
@@ -809,7 +818,7 @@ function BudgetsView({ month, stats, budgets, saveBudgets }: ViewProps & { saveB
 }
 
 function ReportsView({ month, stats }: ViewProps) {
-  const keys = Array.from({ length: 6 }, (_, i) => shiftMonth(month, i - 5));
+  const keys = Array.from({ length: 12 }, (_, i) => shiftMonth(month, i - 11));
   const months = keys.map(stats);
   const withData = months.filter(m => m.txs.length);
   const avgExp = withData.length ? withData.reduce((s, m) => s + m.expense, 0) / withData.length : 0;
@@ -822,13 +831,13 @@ function ReportsView({ month, stats }: ViewProps) {
   const maxCat = ranking[0]?.[1] ?? 1;
   return <div className="gd-stack-v">
     <div className="gd-metric-grid">
-      <Metric title="Média de gastos" icon={<ArrowDownRight />} value={avgExp} tone="accent" detail="por mês, últimos 6 meses" />
-      <Metric title="Média de receitas" icon={<ArrowUpRight />} value={avgInc} detail="por mês, últimos 6 meses" />
+      <Metric title="Média de gastos" icon={<ArrowDownRight />} value={avgExp} tone="accent" detail={`por mês, ${withData.length} ${withData.length === 1 ? "mês" : "meses"} com dados`} />
+      <Metric title="Média de receitas" icon={<ArrowUpRight />} value={avgInc} detail={`por mês, ${withData.length} ${withData.length === 1 ? "mês" : "meses"} com dados`} />
       <Metric title="Gasto médio por dia" icon={<TrendingUp />} value={cur.expense / Math.max(1, elapsed)} detail={`em ${elapsed} ${elapsed === 1 ? "dia" : "dias"}`} />
       <Metric title="Maior despesa" icon={<AlertTriangle />} value={biggest[0]?.amount ?? 0} detail={biggest[0]?.description ?? "nenhuma no mês"} />
     </div>
     <div className="gd-grid-2">
-      <Panel title="Evolução de receitas e despesas" subtitle="Últimos 6 meses"
+      <Panel title="Evolução de receitas e despesas" subtitle="Últimos 12 meses"
         action={<div className="gd-legend"><span><i data-tone="accent" aria-hidden="true" />Receitas</span><span><i data-tone="coral" aria-hidden="true" />Despesas</span></div>}>
         <LineChart keys={keys} income={months.map(m => m.income)} expense={months.map(m => m.expense)} />
       </Panel>
@@ -1074,6 +1083,9 @@ function FinanceDashboard({
   panelFrost = 12,
   initialTheme = "light",
   colors,
+  demo = false,
+  demoHref,
+  exitDemoHref,
 }: FinanceDashboardProps = {}) {
   const store = useMemo(() => storeProp ?? createLocalStore(), [storeProp]);
   const [data, setData] = useState<FinanceData>({ transactions: [], budgets: {} });
@@ -1186,7 +1198,7 @@ function FinanceDashboard({
   });
   const removeTx = (id: string) => guard(() => store.deleteTransaction(id), "Transação excluída");
   const saveBudgets = (b: Budgets) => guard(() => store.saveBudgets(b), "Limites salvos");
-  const loadSample = () => guard(() => store.replaceAll(sampleData()), "Exemplo carregado").then(ok => { if (ok) setMonth(currentMonth); return ok; });
+  const loadSample = () => guard(() => store.replaceAll(demo ? sampleData() : { ...sampleData(), budgets: data.budgets }), demo ? "Exemplo restaurado" : "Exemplo carregado").then(ok => { if (ok) setMonth(currentMonth); return ok; });
   const clearAll = () => guard(() => store.replaceAll({ transactions: [], budgets: data.budgets }), "Transações apagadas");
 
   const exportCsv = async () => {
@@ -1254,6 +1266,13 @@ function FinanceDashboard({
         <Dock active={active} side select={selectView} />
         <main className="gd-stage">
           <div className="gd-stage-scroll" ref={scrollArea}>
+            {demo && <div className="gd-demo-bar" role="note">
+              <span><b>Conta de exemplo.</b> Dados fictícios de 12 meses, salvos só neste navegador. Pode mexer à vontade.</span>
+              <span className="gd-demo-actions">
+                <button type="button" className="gd-link" onClick={() => setModal({ kind: "sample" })}>Restaurar exemplo</button>
+                {exitDemoHref && <a className="gd-link" href={exitDemoHref}>Usar minha conta <ChevronRight aria-hidden="true" /></a>}
+              </span>
+            </div>}
             <header className="gd-view-head">
               <div><h1>{current.label}</h1><p>{current.description}</p></div>
               <div className="gd-view-actions">
@@ -1273,7 +1292,8 @@ function FinanceDashboard({
                     <p>Adicione o que você recebe e o que gasta. O {workspaceName} soma tudo por mês, mostra para onde o dinheiro vai e avisa quando uma categoria passa do limite.</p>
                     <div className="gd-start-actions">
                       <button type="button" className="gd-primary" onClick={addTx} disabled={!canWrite}><Plus aria-hidden="true" />Adicionar primeira transação</button>
-                      <button type="button" className="gd-secondary" onClick={() => setModal({ kind: "sample" })} disabled={!canWrite}>Ver com dados de exemplo</button>
+                      {demoHref ? <a className="gd-secondary" href={demoHref}>Abrir conta de exemplo</a>
+                        : <button type="button" className="gd-secondary" onClick={() => setModal({ kind: "sample" })} disabled={!canWrite}>{demo ? "Restaurar exemplo" : "Ver com dados de exemplo"}</button>}
                     </div>
                   </div>
                 </section>
@@ -1297,7 +1317,9 @@ function FinanceDashboard({
         </div>
         <div className="gd-footer-group">
           {canWrite && !loading && <>
-            <button type="button" className="gd-pill" onClick={() => setModal({ kind: "sample" })}>Carregar exemplo</button>
+            {demo ? <button type="button" className="gd-pill" onClick={() => setModal({ kind: "sample" })}>Restaurar exemplo</button>
+              : demoHref ? <a className="gd-pill" href={demoHref}>Ver conta de exemplo<ArrowUpRight aria-hidden="true" /></a>
+              : <button type="button" className="gd-pill" onClick={() => setModal({ kind: "sample" })}>Carregar exemplo</button>}
             {store.saveFile && data.transactions.length > 0 && <button type="button" className="gd-pill" onClick={exportBackup}><ArrowDownToLine aria-hidden="true" />Fazer backup</button>}
             <button type="button" className="gd-pill" onClick={() => fileInput.current?.click()}><ArrowUpFromLine aria-hidden="true" />Restaurar backup</button>
             <input ref={fileInput} type="file" accept=".json,application/json" hidden onChange={e => readBackup(e.target.files?.[0])} />
@@ -1321,8 +1343,11 @@ function FinanceDashboard({
         {alerts.length === 0 && <p className="gd-empty">Tudo dentro do orçamento neste mês.</p>}
       </div>
     </Dialog>}
-    {modal?.kind === "sample" && <ConfirmDialog title="Carregar dados de exemplo?" close={() => setModal(null)} confirm="Carregar exemplo" run={loadSample}
-      text={data.transactions.length ? `Isso substitui suas ${int(data.transactions.length)} transações por 6 meses de dados fictícios. Seus limites de orçamento continuam.` : "Isso preenche 6 meses de dados fictícios para você explorar. Você pode apagar tudo depois."} />}
+    {modal?.kind === "sample" && (demo
+      ? <ConfirmDialog title="Restaurar a conta de exemplo?" close={() => setModal(null)} confirm="Restaurar exemplo" run={loadSample}
+        text="Desfaz tudo o que você mudou aqui e volta para os 12 meses de dados fictícios originais, com os limites de orçamento do exemplo." />
+      : <ConfirmDialog title="Carregar dados de exemplo?" close={() => setModal(null)} confirm="Carregar exemplo" run={loadSample}
+        text={data.transactions.length ? `Isso substitui suas ${int(data.transactions.length)} transações por 12 meses de dados fictícios. Seus limites de orçamento continuam.` : "Isso preenche 12 meses de dados fictícios para você explorar. Você pode apagar tudo depois."} />)}
     {modal?.kind === "restore" && <ConfirmDialog title="Restaurar backup?" close={() => setModal(null)} confirm="Restaurar" run={() => restore(modal.data)}
       text={`O backup tem ${int(modal.data.transactions.length)} transações. Elas vão substituir as ${int(data.transactions.length)} que estão aqui agora.`} />}
     {modal?.kind === "clear" && <ConfirmDialog title="Apagar todas as transações?" close={() => setModal(null)} confirm="Apagar tudo" danger run={clearAll}

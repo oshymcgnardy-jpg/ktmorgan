@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import FinanceDashboard, { financePresets } from "@/components/ui/finance-dashboard";
-import { createLocalStore, type FinanceStore } from "@/lib/finance";
+import { createLocalStore, pendingStore, type FinanceStore } from "@/lib/finance";
 import { createDbStore } from "./db-store";
 import { useEffect, useState } from "react";
 
@@ -35,16 +35,9 @@ function useHostTheme() {
   return dark;
 }
 
-/** Placeholder while the account store connects. */
-const connecting: FinanceStore = {
-  label: "Conectando…",
-  subscribe: (_onData, onStatus) => { onStatus("loading"); return () => {}; },
-  upsertTransaction: async () => {}, deleteTransaction: async () => {}, saveBudgets: async () => {}, replaceAll: async () => {},
-};
-
 function App() {
   const dark = useHostTheme();
-  const [store, setStore] = useState<FinanceStore>(connecting);
+  const [store, setStore] = useState<FinanceStore>(pendingStore);
   useEffect(() => {
     let alive = true;
     createDbStore().catch(() => null).then(s => {
