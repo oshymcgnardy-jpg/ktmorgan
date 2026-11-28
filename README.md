@@ -1,36 +1,31 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# KTmorgan Finanças
 
-## Getting Started
+Controle de finanças pessoais: registre gastos e receitas, acompanhe o saldo do mês, gastos por categoria, orçamentos e relatórios dos últimos 6 meses.
 
-First, run the development server:
+- **Funciona offline** (PWA): depois da primeira visita o site abre sem internet e continua salvando.
+- **Dados no seu aparelho**: tudo fica no navegador (localStorage). Use *Fazer backup* / *Restaurar backup* para levar os dados para outro aparelho.
+- **Instalável**: no celular, "Adicionar à tela inicial"; no computador, o ícone de instalar na barra de endereço.
+
+## Rodar localmente
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run dev        # desenvolvimento
+npm run build      # gera o site estático em out/ (com o service worker)
+npm start          # serve out/
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Publicar no GitHub Pages
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+./scripts/deploy-pages.sh
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Gera o site com `NEXT_PUBLIC_BASE_PATH=/ktmorgan` e envia `out/` para a branch `gh-pages`.
 
-## Learn More
+## Estrutura
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- `components/ui/finance-dashboard.tsx`: o app (views, gráficos, diálogos, estilos). Cores personalizáveis via prop `colors` / `financePresets`.
+- `lib/finance.ts`: modelo de dados, categorias, armazenamento local e dados de exemplo.
+- `scripts/gen-sw.mjs`: gera o service worker com a lista de arquivos para uso offline.
+- `artifact/`: versão de página única para claude.ai (dados salvos na conta).
