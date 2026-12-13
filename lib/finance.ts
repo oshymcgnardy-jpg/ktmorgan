@@ -12,12 +12,50 @@ export interface Transaction {
   /** YYYY-MM-DD */
   date: string;
   method: string;
+  /** Foreign purchase: original currency, amount in that currency and the BRL rate used (incl. spread + IOF in `amount`). */
+  currency?: ForeignCurrency;
+  originalAmount?: number;
+  fxRate?: number;
+}
+
+export type ForeignCurrency = "USD" | "EUR";
+export const foreignCurrencies: ForeignCurrency[] = ["USD", "EUR"];
+
+/** An investment position. `ticker` is a B3 code (PETR4, HGLG11, BOVA11…) or a crypto code (BTC, ETH). */
+export interface Holding {
+  id: string;
+  ticker: string;
+  kind: "b3" | "cripto";
+  quantity: number;
+  /** Average purchase price per unit, in BRL. */
+  avgPrice: number;
+}
+
+export interface Settings {
+  /** Account balance before the first recorded transaction. */
+  openingBalance: number;
+  /** Money kept in foreign currency. */
+  cashUSD: number;
+  cashEUR: number;
+  /** IOF on international purchases (%). */
+  iof: number;
+  /** Bank spread over the commercial rate (%). */
+  spread: number;
+  /** Optional free brapi.dev key: unlocks the Ibovespa index and price history for any asset. */
+  brapiToken?: string;
+}
+
+export const defaultSettings: Settings = { openingBalance: 0, cashUSD: 0, cashEUR: 0, iof: 3.5, spread: 4 };
+
+export interface FinanceMeta {
+  holdings: Holding[];
+  settings: Settings;
 }
 
 /** Monthly limit per expense category. */
 export type Budgets = Record<string, number>;
 
-export interface FinanceData {
+export interface FinanceData extends FinanceMeta {
   transactions: Transaction[];
   budgets: Budgets;
 }
@@ -32,6 +70,8 @@ export interface FinanceStore {
   upsertTransaction(tx: Transaction): Promise<void>;
   deleteTransaction(id: string): Promise<void>;
   saveBudgets(budgets: Budgets): Promise<void>;
+  /** Investments and settings. */
+  saveMeta(meta: FinanceMeta): Promise<void>;
   replaceAll(data: FinanceData): Promise<void>;
   /** Offer a generated file to the user (CSV export). */
   saveFile?(filename: string, content: string): Promise<void>;
@@ -98,11 +138,28 @@ export function todayISO() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+export function isHolding(h: unknown): h is Holding {
+  const x = h as Holding;
+  return !!x && typeof x.id === "string" && typeof x.ticker === "string" && /^[A-Z0-9^.]{2,12}$/.test(x.ticker)
+    && (x.kind === "b3" || x.kind === "cripto") && Number.isFinite(x.quantity) && x.quantity > 0 && Number.isFinite(x.avgPrice) && x.avgPrice >= 0;
+}
+
+export function sanitizeSettings(raw: unknown): Settings {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Partial<Settings>;
+  const num = (v: unknown, d: number) => typeof v === "number" && Number.isFinite(v) ? v : d;
+  return {
+    openingBalance: num(o.openingBalance, 0), cashUSD: Math.max(0, num(o.cashUSD, 0)), cashEUR: Math.max(0, num(o.cashEUR, 0)),
+    iof: Math.min(30, Math.max(0, num(o.iof, defaultSettings.iof))), spread: Math.min(30, Math.max(0, num(o.spread, defaultSettings.spread))),
+    brapiToken: typeof o.brapiToken === "string" && /^[A-Za-z0-9_-]{4,80}$/.test(o.brapiToken) ? o.brapiToken : undefined,
+  };
+}
+
 function sanitize(raw: unknown): FinanceData {
   const obj = (raw && typeof raw === "object" ? raw : {}) as Partial<FinanceData>;
   const transactions = Array.isArray(obj.transactions) ? obj.transactions.filter(isTx) : [];
   const budgets = obj.budgets && typeof obj.budgets === "object" ? { ...defaultBudgets, ...obj.budgets } : { ...defaultBudgets };
-  return { transactions, budgets };
+  const holdings = Array.isArray(obj.holdings) ? obj.holdings.filter(isHolding) : [];
+  return { transactions, budgets, holdings, settings: sanitizeSettings(obj.settings) };
 }
 
 export function isTx(t: unknown): t is Transaction {
@@ -114,7 +171,7 @@ export function isTx(t: unknown): t is Transaction {
 
 /** Stores everything in this browser's localStorage. `seed` fills it the first time (nothing saved yet). */
 export function createLocalStore(key = "ktmorgan-finance", options: { label?: string; seed?: () => FinanceData } = {}): FinanceStore {
-  let data: FinanceData = { transactions: [], budgets: { ...defaultBudgets } };
+  let data: FinanceData = { transactions: [], budgets: { ...defaultBudgets }, holdings: [], settings: { ...defaultSettings } };
   const listeners = new Set<(d: FinanceData) => void>();
   let loaded = false;
   let storageOk = true;
@@ -146,6 +203,7 @@ export function createLocalStore(key = "ktmorgan-finance", options: { label?: st
     upsertTransaction: tx => commit({ ...data, transactions: [...data.transactions.filter(t => t.id !== tx.id), tx] }),
     deleteTransaction: id => commit({ ...data, transactions: data.transactions.filter(t => t.id !== id) }),
     saveBudgets: budgets => commit({ ...data, budgets }),
+    saveMeta: meta => commit(sanitize({ ...data, ...meta })),
     replaceAll: next => commit(sanitize(next)),
     async saveFile(filename, content) {
       const isCsv = filename.endsWith(".csv");
@@ -161,13 +219,13 @@ export function createLocalStore(key = "ktmorgan-finance", options: { label?: st
 
 /** The example account: its own storage key, filled with a year of data the first time. */
 export const createDemoStore = () =>
-  createLocalStore("ktmorgan-finance-demo", { label: "Conta de exemplo (salva neste navegador)", seed: () => sampleData() });
+  createLocalStore("ktmorgan-finance-demo-v2", { label: "Conta de exemplo (salva neste navegador)", seed: () => sampleData() });
 
 /** Placeholder that stays in "loading" while the real store is chosen. */
 export const pendingStore: FinanceStore = {
   label: "Conectando…",
   subscribe: (_onData, onStatus) => { onStatus("loading"); return () => {}; },
-  upsertTransaction: async () => {}, deleteTransaction: async () => {}, saveBudgets: async () => {}, replaceAll: async () => {},
+  upsertTransaction: async () => {}, deleteTransaction: async () => {}, saveBudgets: async () => {}, saveMeta: async () => {}, replaceAll: async () => {},
 };
 
 export const demoBudgets: Budgets = {
@@ -270,11 +328,32 @@ export function sampleData(today = new Date()): FinanceData {
     exp(22, 24.9, "YouTube Premium", "assinaturas");
     if (back <= 3) exp(17, 43.9, "Disney+", "assinaturas");
 
+    // Compras no exterior (dólar/euro), convertidas com spread + IOF
+    const usd = 5.45 + rand() * .45, eur = 5.95 + rand() * .45;
+    const fx = (d: number, cur: ForeignCurrency, orig: number, description: string, category: string) => {
+      const rate = (cur === "USD" ? usd : eur) * 1.04 * 1.035;
+      const before = txs.length;
+      exp(d, orig * rate, description, category);
+      if (txs.length > before) Object.assign(txs[txs.length - 1], { currency: cur, originalAmount: orig, fxRate: Math.round(rate * 10000) / 10000 });
+    };
+    fx(9, "USD", 20, "Assinatura de software", "assinaturas");
+    if (rand() > .4) fx(day(), "USD", Math.round(between(25, 140)), pick(["Amazon US", "Steam", "App Store (US)", "Curso na Udemy"]), pick(["compras", "lazer", "educacao"]));
+    if (month === 7) { fx(13, "EUR", 1120, "Hotel em Lisboa", "lazer"); fx(15, "EUR", 340, "Restaurantes em Lisboa", "alimentacao"); fx(16, "EUR", 180, "Passeios em Sintra", "lazer"); }
+    if (month === 11) fx(26, "USD", 199, "Black Friday na Amazon US", "compras");
+
     // Outros
     exp(13, 175, "Ração do cachorro", "outros", "Cartão de débito");
     exp(day(), 60, "Cabeleireiro", "outros", "Pix");
     if (rand() > .65) exp(day(), between(150, 380), "Veterinário", "outros", "Pix");
     if (rand() > .7) exp(day(), between(40, 150), pick(["Presente de aniversário", "Doação", "Lavanderia"]), "outros", "Pix");
   }
-  return { transactions: txs, budgets: { ...demoBudgets } };
+  const holdings: Holding[] = [
+    ["PETR4", "b3", 300, 34.8], ["VALE3", "b3", 120, 63.4], ["ITUB4", "b3", 400, 30.15], ["MGLU3", "b3", 600, 11.2],
+    ["ITSA4", "b3", 900, 10.05], ["BOVA11", "b3", 40, 121.5], ["HGLG11", "b3", 35, 156.2], ["IVVB11", "b3", 25, 298],
+    ["BTC", "cripto", 0.035, 241000], ["ETH", "cripto", 0.6, 13900],
+  ].map(([ticker, kind, quantity, avgPrice], i) => ({ id: `h${i}`, ticker, kind, quantity, avgPrice }) as Holding);
+  return {
+    transactions: txs, budgets: { ...demoBudgets }, holdings,
+    settings: { ...defaultSettings, openingBalance: 18500, cashUSD: 2400, cashEUR: 650 },
+  };
 }

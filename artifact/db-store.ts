@@ -1,6 +1,6 @@
 /* FinanceStore backed by the claude.ai artifact `db` capability.
    Data lives in the viewer's private subtree data/users/<id>/…, one document per month. */
-import { defaultBudgets, isTx, monthKey, type Budgets, type FinanceData, type FinanceStore, type StoreStatus, type Transaction } from "@/lib/finance";
+import { defaultBudgets, defaultSettings, isHolding, isTx, monthKey, sanitizeSettings, type Budgets, type FinanceData, type FinanceMeta, type FinanceStore, type StoreStatus, type Transaction } from "@/lib/finance";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Claude = { use(name: string): Promise<any> };
@@ -17,12 +17,14 @@ export async function createDbStore(): Promise<FinanceStore | null> {
 
   const months = db.collection(`data/users/${uid}/finance/months`);
   const budgetsDoc = db.doc(`data/users/${uid}/budgets`);
+  const metaDoc = db.doc(`data/users/${uid}/meta`);
+  let meta: FinanceMeta = { holdings: [], settings: { ...defaultSettings } };
   const byMonth = new Map<string, Transaction[]>();
   let budgets: Budgets = { ...defaultBudgets };
   const listeners = new Set<(d: FinanceData) => void>();
   let queue: Promise<unknown> = Promise.resolve();
 
-  const snapshot = (): FinanceData => ({ transactions: [...byMonth.values()].flat(), budgets });
+  const snapshot = (): FinanceData => ({ transactions: [...byMonth.values()].flat(), budgets, ...meta });
   const emit = () => { const d = snapshot(); listeners.forEach(fn => fn(d)); };
   /** Writes run one after another, so each document gets one write at a time. */
   const enqueue = <T,>(fn: () => Promise<T>) => { const p = queue.then(fn); queue = p.catch(() => undefined); return p; };
@@ -56,7 +58,12 @@ export async function createDbStore(): Promise<FinanceStore | null> {
         emit();
         if (!snap.metadata.fromCache) { gotBudgets = true; settle(); }
       }, fail);
-      return () => { clearTimeout(timer); unMonths(); unBudgets(); listeners.delete(onData); };
+      const unMeta = metaDoc.onSnapshot((snap: any) => {
+        const d = snap.exists ? snap.data() : null;
+        meta = { holdings: Array.isArray(d?.holdings) ? d.holdings.filter(isHolding) : [], settings: sanitizeSettings(d?.settings) };
+        emit();
+      }, () => undefined);
+      return () => { clearTimeout(timer); unMonths(); unBudgets(); unMeta(); listeners.delete(onData); };
     },
     async upsertTransaction(tx) {
       const oldKey = findMonth(tx.id), newKey = monthKey(tx.date);
@@ -78,6 +85,11 @@ export async function createDbStore(): Promise<FinanceStore | null> {
       emit();
       await enqueue(() => budgetsDoc.set({ limits: next }));
     },
+    async saveMeta(next) {
+      meta = { holdings: next.holdings, settings: sanitizeSettings(next.settings) };
+      emit();
+      await enqueue(() => metaDoc.set(JSON.parse(JSON.stringify(meta))));
+    },
     async replaceAll(next) {
       const oldKeys = [...byMonth.keys()];
       byMonth.clear();
@@ -89,6 +101,9 @@ export async function createDbStore(): Promise<FinanceStore | null> {
       emit();
       for (const k of new Set([...oldKeys, ...byMonth.keys()])) await writeMonth(k);
       await enqueue(() => budgetsDoc.set({ limits: next.budgets }));
+      meta = { holdings: next.holdings ?? [], settings: sanitizeSettings(next.settings) };
+      emit();
+      await enqueue(() => metaDoc.set(JSON.parse(JSON.stringify(meta))));
     },
     saveFile: downloads ? async (filename, content) => { await downloads.save({ filename, data: filename.endsWith(".csv") ? "\ufeff" + content : content }); } : undefined,
   };

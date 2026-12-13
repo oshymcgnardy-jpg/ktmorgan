@@ -1,14 +1,17 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent, type ReactNode } from "react";
-import { AlertTriangle, ArrowDownRight, ArrowDownToLine, ArrowUpFromLine, CloudOff, ArrowLeftRight, ArrowUpRight, Bell, ChevronLeft, ChevronRight, Filter, LayoutDashboard, Moon, PiggyBank, Pencil, Plus, Search, Sun, Target, Trash2, TrendingUp, Wallet, X } from "lucide-react";
+import { AlertTriangle, Settings2, ChartCandlestick, DollarSign, ArrowDownRight, ArrowDownToLine, ArrowUpFromLine, CloudOff, ArrowLeftRight, ArrowUpRight, Bell, ChevronLeft, ChevronRight, Filter, LayoutDashboard, Moon, PiggyBank, Pencil, Plus, Search, Sun, Target, Trash2, TrendingUp, Wallet, X } from "lucide-react";
 import { useGSAP } from "@gsap/react";
 import { gsap } from "gsap";
 import "@fontsource-variable/manrope";
 import {
   categoryById, createLocalStore, expenseCategories, incomeCategories, isTx, monthKey, newId, parseAmount, paymentMethods,
-  sampleData, shiftMonth, todayISO, type Budgets, type FinanceData, type FinanceStore, type StoreStatus, type Transaction, type TxType,
+  sampleData, shiftMonth, todayISO, defaultSettings, type Budgets, type FinanceData, type FinanceMeta, type FinanceStore, type Holding, type Settings,
+  type StoreStatus, type Transaction, type TxType, isHolding, sanitizeSettings,
 } from "@/lib/finance";
+import { useMarket, type Market } from "@/lib/market";
+import { FxView, HoldingDialog, InvestmentsView, NetWorthPanel, SettingsDialog, marketStyles, money, rateFmt, useForeignInput } from "./finance-market";
 
 /* ───────────────────────── Palette (customizable) ───────────────────────── */
 
@@ -428,10 +431,10 @@ button.gd-pill:hover { background: var(--gd-surface); }
 
 /* ───────────────────────── Formatting ───────────────────────── */
 
-const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format;
-const brlRound = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 }).format;
+export const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format;
+export const brlRound = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 }).format;
 const brlCompact = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL", notation: "compact", maximumFractionDigits: 1 }).format;
-const int = new Intl.NumberFormat("pt-BR").format;
+export const int = new Intl.NumberFormat("pt-BR").format;
 const monthLong = (key: string) => {
   const [y, m] = key.split("-").map(Number);
   const s = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(new Date(y, m - 1, 1));
@@ -444,12 +447,13 @@ const monthShort = (key: string) => {
 const dayMonth = (date: string) => `${date.slice(8, 10)}/${date.slice(5, 7)}`;
 const daysInMonth = (key: string) => { const [y, m] = key.split("-").map(Number); return new Date(y, m, 0).getDate(); };
 
-type CountFormat = "brl" | "brlRound" | "percent" | "number";
+export type CountFormat = "brl" | "brlRound" | "percent" | "number" | "rate";
 const formatCount: Record<CountFormat, (v: number) => string> = {
   brl, brlRound, number: v => int(Math.round(v)), percent: v => `${v.toFixed(1).replace(".", ",")}%`,
+  rate: v => `R$ ${v.toLocaleString("pt-BR", { minimumFractionDigits: 4, maximumFractionDigits: 4 })}`,
 };
 
-function Counter({ value, format = "brl" }: { value: number; format?: CountFormat }) {
+export function Counter({ value, format = "brl" }: { value: number; format?: CountFormat }) {
   const text = formatCount[format](value);
   // Keyed by text so React swaps the node when the value changes (GSAP writes textContent while animating).
   return <><span key={text} data-gd-count={value} data-format={format} aria-hidden="true">{text}</span><span className="gd-sr">{text}</span></>;
@@ -459,7 +463,7 @@ function pctChange(current: number, previous: number) {
   if (!previous) return null;
   return (current - previous) / previous * 100;
 }
-const signed = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1).replace(".", ",")}%`;
+export const signed = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1).replace(".", ",")}%`;
 
 function niceMax(v: number) {
   if (v <= 0) return 100;
@@ -489,14 +493,14 @@ function useStats(transactions: Transaction[]) {
 
 /* ───────────────────────── Small pieces ───────────────────────── */
 
-function Panel({ title, subtitle, action, className = "", children }: { title: string; subtitle?: string; action?: ReactNode; className?: string; children: ReactNode }) {
+export function Panel({ title, subtitle, action, className = "", children }: { title: string; subtitle?: string; action?: ReactNode; className?: string; children: ReactNode }) {
   return <section className={`gd-panel ${className}`} data-gd-enter>
     <header className="gd-panel-head"><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>{action}</header>
     {children}
   </section>;
 }
 
-function Metric({ title, icon, value, format = "brl", change, changeGood = true, detail, tone }: {
+export function Metric({ title, icon, value, format = "brl", change, changeGood = true, detail, tone }: {
   title: string; icon: ReactNode; value: number; format?: CountFormat; change?: number | null; changeGood?: boolean; detail?: string; tone?: "accent";
 }) {
   const hasChange = change !== undefined && change !== null && Number.isFinite(change);
@@ -550,7 +554,7 @@ function MonthBars({ items }: { items: { key: string; income: number; expense: n
 }
 
 type Point = [number, number];
-function curve(points: Point[]) {
+export function curve(points: Point[]) {
   return points.reduce((path, [x, y], i) => {
     if (i === 0) return `M ${x} ${y}`;
     const [px, py] = points[i - 1];
@@ -665,7 +669,8 @@ function TxTable({ txs, edit, compact = false }: { txs: Transaction[]; edit: (tx
         <td className="gd-desc">{tx.description}</td>
         <td className={compact ? "gd-hide-sm" : ""}><CategoryTag id={tx.category} /></td>
         {!compact && <td className="gd-hide-sm gd-nowrap">{tx.method}</td>}
-        <td className="gd-num"><span className="gd-amount" data-type={tx.type}>{tx.type === "income" ? "+ " : "− "}{brl(tx.amount)}</span></td>
+        <td className="gd-num"><span className="gd-amount" data-type={tx.type}>{tx.type === "income" ? "+ " : "− "}{brl(tx.amount)}</span>
+          {tx.currency && tx.originalAmount ? <span className="gd-fx-tag">{money(tx.originalAmount, tx.currency)}</span> : null}</td>
         <td><button type="button" className="gd-mini" aria-label={`Editar ${tx.description}`} onClick={() => edit(tx)}><Pencil aria-hidden="true" /></button></td>
       </tr>)}</tbody>
     </table>
@@ -674,7 +679,7 @@ function TxTable({ txs, edit, compact = false }: { txs: Transaction[]; edit: (tx
 
 /* ───────────────────────── Views ───────────────────────── */
 
-type View = "overview" | "transacoes" | "orcamentos" | "relatorios";
+type View = "overview" | "transacoes" | "orcamentos" | "relatorios" | "investimentos" | "cambio";
 
 type ViewProps = {
   month: string;
@@ -865,7 +870,7 @@ function ReportsView({ month, stats }: ViewProps) {
 
 /* ───────────────────────── Dialogs ───────────────────────── */
 
-function Dialog({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
+export function Dialog({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const label = useId();
   useEffect(() => {
@@ -882,19 +887,22 @@ function Dialog({ title, children, close }: { title: string; children: ReactNode
   </dialog>;
 }
 
-function TxDialog({ tx, presetType, close, save, remove }: {
-  tx?: Transaction; presetType?: TxType; close: () => void;
+function TxDialog({ tx, prefill, presetType, market, settings, close, save, remove }: {
+  tx?: Transaction; prefill?: Partial<Transaction>; presetType?: TxType; market: Market; settings: Settings; close: () => void;
   save: (tx: Transaction) => Promise<boolean>; remove: (id: string) => Promise<boolean>;
 }) {
-  const [type, setType] = useState<TxType>(tx?.type ?? presetType ?? "expense");
-  const [amount, setAmount] = useState(tx ? tx.amount.toFixed(2).replace(".", ",") : "");
-  const [description, setDescription] = useState(tx?.description ?? "");
-  const [category, setCategory] = useState(tx?.category ?? (presetType === "income" ? "salario" : "alimentacao"));
-  const [date, setDate] = useState(tx?.date ?? todayISO());
-  const [method, setMethod] = useState(tx?.method ?? "Pix");
+  const init = tx ?? prefill;
+  const [type, setType] = useState<TxType>(init?.type ?? presetType ?? "expense");
+  const [amount, setAmount] = useState(init?.amount ? init.amount.toFixed(2).replace(".", ",") : "");
+  const [description, setDescription] = useState(init?.description ?? "");
+  const [category, setCategory] = useState(init?.category ?? (presetType === "income" ? "salario" : init?.currency ? "compras" : "alimentacao"));
+  const [date, setDate] = useState(init?.date ?? todayISO());
+  const [method, setMethod] = useState(init?.method ?? "Pix");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const fx = useForeignInput(init, market, settings);
+  const foreign = fx.currency !== "BRL";
   const cats = type === "income" ? incomeCategories : expenseCategories;
   const ref = useRef<HTMLDivElement>(null);
   const closeDialog = () => ref.current?.closest("dialog")?.close();
@@ -905,12 +913,15 @@ function TxDialog({ tx, presetType, close, save, remove }: {
   };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const value = parseAmount(amount);
+    const value = foreign ? fx.brlAmount ?? NaN : parseAmount(amount);
+    if (foreign && !(fx.o > 0)) return setError(`Informe o valor em ${fx.currency}, como 49,90.`);
+    if (foreign && !(fx.r > 0)) return setError("Informe a cotação usada (R$ por unidade).");
     if (!Number.isFinite(value) || value <= 0) return setError("Informe um valor maior que zero, como 45,90.");
     if (!description.trim()) return setError("Escreva uma descrição curta.");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return setError("Escolha uma data válida.");
     setBusy(true);
-    const ok = await save({ id: tx?.id ?? newId(), type, amount: Math.round(value * 100) / 100, description: description.trim().slice(0, 120), category, date, method });
+    const base: Transaction = { id: tx?.id ?? newId(), type, amount: Math.round(value * 100) / 100, description: description.trim().slice(0, 120), category, date, method };
+    const ok = await save(foreign ? { ...base, currency: fx.currency as Transaction["currency"], originalAmount: Math.round(fx.o * 100) / 100, fxRate: fx.r } : base);
     setBusy(false);
     if (ok) closeDialog(); else setError("Não foi possível salvar. Tente de novo.");
   };
@@ -921,6 +932,7 @@ function TxDialog({ tx, presetType, close, save, remove }: {
     setBusy(false);
     if (ok) closeDialog(); else setError("Não foi possível excluir. Tente de novo.");
   };
+  const live = foreign ? market.rate(fx.currency) : undefined;
 
   return <Dialog title={tx ? "Editar transação" : "Nova transação"} close={close}>
     <div ref={ref}>
@@ -929,11 +941,26 @@ function TxDialog({ tx, presetType, close, save, remove }: {
           <button type="button" aria-pressed={type === "expense"} onClick={() => switchType("expense")}>Despesa</button>
           <button type="button" aria-pressed={type === "income"} onClick={() => switchType("income")}>Receita</button>
         </div>
-        <label className="gd-field"><span>Valor (R$)</span>
+        <div className="gd-seg" data-full role="group" aria-label="Moeda">
+          {(["BRL", "USD", "EUR"] as const).map(c => <button type="button" key={c} aria-pressed={fx.currency === c} onClick={() => { fx.switchTo(c); setError(""); }}>
+            {c === "BRL" ? "R$ Real" : c === "USD" ? "US$ Dólar" : "€ Euro"}</button>)}
+        </div>
+        {foreign ? <>
+          <div className="gd-form-row">
+            <label className="gd-field"><span>Valor em {fx.currency}</span>
+              <input id="gd-tx-original" className="gd-input gd-amount-input" inputMode="decimal" placeholder="0,00" data-autofocus value={fx.original}
+                onChange={e => { fx.setOriginal(e.target.value); setError(""); }} /></label>
+            <label className="gd-field"><span>Cotação final (R$)</span>
+              <input id="gd-tx-rate" className="gd-input gd-amount-input" inputMode="decimal" placeholder="0,0000" value={fx.rate}
+                onChange={e => { fx.setRate(e.target.value); setError(""); }} /></label>
+          </div>
+          <p className="gd-note" aria-live="polite"><span>{fx.brlAmount !== undefined ? <>Vai ficar <b>{brl(fx.brlAmount)}</b> na sua conta. </> : null}
+            {live ? `Comercial agora: ${rateFmt(live)} + spread ${String(settings.spread).replace(".", ",")}% + IOF ${String(settings.iof).replace(".", ",")}%.` : "Aguardando a cotação ao vivo; você pode digitar a cotação da fatura."}</span></p>
+        </> : <label className="gd-field"><span>Valor (R$)</span>
           <input id="gd-tx-amount" className="gd-input gd-amount-input" inputMode="decimal" placeholder="0,00" data-autofocus value={amount}
-            aria-invalid={!!error && !(parseAmount(amount) > 0)} onChange={e => { setAmount(e.target.value); setError(""); }} /></label>
+            aria-invalid={!!error && !(parseAmount(amount) > 0)} onChange={e => { setAmount(e.target.value); setError(""); }} /></label>}
         <label className="gd-field"><span>Descrição</span>
-          <input id="gd-tx-description" className="gd-input" placeholder={type === "income" ? "Ex.: Salário" : "Ex.: Mercado"} maxLength={120} value={description}
+          <input id="gd-tx-description" className="gd-input" placeholder={type === "income" ? "Ex.: Salário" : foreign ? "Ex.: Amazon US" : "Ex.: Mercado"} maxLength={120} value={description}
             onChange={e => { setDescription(e.target.value); setError(""); }} /></label>
         <div className="gd-form-row">
           <label className="gd-field"><span>Categoria</span>
@@ -985,6 +1012,8 @@ const views = [
   { id: "transacoes", label: "Transações", short: "Transações", icon: ArrowLeftRight, description: "Tudo o que entrou e saiu, com busca e filtros." },
   { id: "orcamentos", label: "Orçamentos", short: "Orçamentos", icon: Target, description: "Defina limites por categoria e acompanhe o quanto falta." },
   { id: "relatorios", label: "Relatórios", short: "Relatórios", icon: TrendingUp, description: "Tendências dos últimos meses e onde o dinheiro vai." },
+  { id: "investimentos", label: "Bolsa", short: "Bolsa", icon: ChartCandlestick, description: "Sua carteira a preço de mercado e a B3 ao vivo." },
+  { id: "cambio", label: "Câmbio", short: "Câmbio", icon: DollarSign, description: "Dólar, euro e cripto ao vivo, conversor e gastos no exterior." },
 ] as const;
 const routeOrder: View[] = views.map(v => v.id);
 function routeFromHash(): View {
@@ -1061,7 +1090,7 @@ function DefaultLogo() {
 
 gsap.registerPlugin(useGSAP);
 
-type Modal = { kind: "tx"; tx?: Transaction; presetType?: TxType } | { kind: "alerts" } | { kind: "clear" } | { kind: "sample" } | { kind: "restore"; data: FinanceData } | null;
+type Modal = { kind: "tx"; tx?: Transaction; prefill?: Partial<Transaction>; presetType?: TxType } | { kind: "holding"; holding?: Holding; ticker?: string } | { kind: "settings" } | { kind: "alerts" } | { kind: "clear" } | { kind: "sample" } | { kind: "restore"; data: FinanceData } | null;
 
 const statusText: Record<StoreStatus, string> = {
   loading: "Carregando seus dados…",
@@ -1088,7 +1117,7 @@ function FinanceDashboard({
   exitDemoHref,
 }: FinanceDashboardProps = {}) {
   const store = useMemo(() => storeProp ?? createLocalStore(), [storeProp]);
-  const [data, setData] = useState<FinanceData>({ transactions: [], budgets: {} });
+  const [data, setData] = useState<FinanceData>({ transactions: [], budgets: {}, holdings: [], settings: { ...defaultSettings } });
   const [status, setStatus] = useState<StoreStatus>("loading");
   const [view, setView] = useState<View>("overview");
   const [active, setActive] = useState<View>("overview");
@@ -1109,6 +1138,7 @@ function FinanceDashboard({
   const { contextSafe } = useGSAP({ scope: root });
   const stats = useStats(data.transactions);
   const loading = status === "loading";
+  const market = useMarket(data.holdings, data.settings.brapiToken, view === "investimentos");
 
   useEffect(() => store.subscribe(setData, setStatus), [store]);
 
@@ -1199,7 +1229,11 @@ function FinanceDashboard({
   const removeTx = (id: string) => guard(() => store.deleteTransaction(id), "Transação excluída");
   const saveBudgets = (b: Budgets) => guard(() => store.saveBudgets(b), "Limites salvos");
   const loadSample = () => guard(() => store.replaceAll(demo ? sampleData() : { ...sampleData(), budgets: data.budgets }), demo ? "Exemplo restaurado" : "Exemplo carregado").then(ok => { if (ok) setMonth(currentMonth); return ok; });
-  const clearAll = () => guard(() => store.replaceAll({ transactions: [], budgets: data.budgets }), "Transações apagadas");
+  const clearAll = () => guard(() => store.replaceAll({ ...data, transactions: [] }), "Transações apagadas");
+  const saveMeta = (meta: FinanceMeta, okText = "Salvo") => guard(() => store.saveMeta(meta), okText);
+  const saveHolding = (h: Holding) => saveMeta({ holdings: [...data.holdings.filter(x => x.id !== h.id), h], settings: data.settings }, `${h.ticker} salvo na carteira`);
+  const removeHolding = (id: string) => saveMeta({ holdings: data.holdings.filter(x => x.id !== id), settings: data.settings }, "Ativo removido");
+  const saveSettings = (settings: Settings) => saveMeta({ holdings: data.holdings, settings }, "Patrimônio atualizado");
 
   const exportCsv = async () => {
     const rows = stats(month).txs;
@@ -1221,7 +1255,9 @@ function FinanceDashboard({
       const parsed = JSON.parse(await file.text());
       const txs = Array.isArray(parsed?.transactions) ? parsed.transactions.filter(isTx) : [];
       if (!txs.length && !parsed?.budgets) throw new Error("empty");
-      setModal({ kind: "restore", data: { transactions: txs, budgets: { ...data.budgets, ...(parsed.budgets ?? {}) } } });
+      setModal({ kind: "restore", data: { transactions: txs, budgets: { ...data.budgets, ...(parsed.budgets ?? {}) },
+        holdings: Array.isArray(parsed.holdings) ? parsed.holdings.filter(isHolding) : data.holdings,
+        settings: parsed.settings ? sanitizeSettings({ ...parsed.settings, brapiToken: data.settings.brapiToken }) : data.settings } });
     } catch { setNotice("Esse arquivo não é um backup válido do KTmorgan."); }
     if (fileInput.current) fileInput.current.value = "";
   };
@@ -1233,7 +1269,7 @@ function FinanceDashboard({
     .sort((a, b) => b.spent / b.limit - a.spent / a.limit);
 
   const current = views.find(v => v.id === view)!;
-  const isEmpty = !loading && data.transactions.length === 0;
+  const isEmpty = !loading && data.transactions.length === 0 && view !== "investimentos" && view !== "cambio";
   const canWrite = status !== "readonly" && status !== "error";
   const edit = (tx: Transaction) => setModal({ kind: "tx", tx });
   const addTx = () => setModal({ kind: "tx" });
@@ -1241,7 +1277,7 @@ function FinanceDashboard({
   const rootStyle = { "--gd-panel-frost": Math.max(0, Math.min(36, panelFrost)) + "px", ...paletteStyle(colors, theme) } as CSSProperties;
 
   return <div className="gd-app" data-theme={theme} ref={root} style={rootStyle}>
-    <style>{styles}</style>
+    <style>{styles + marketStyles}</style>
     {/* eslint-disable-next-line @next/next/no-img-element */}
     <img className="gd-background" src={backgroundImage} alt="" aria-hidden="true" />
     <div className="gd-surround">
@@ -1276,7 +1312,9 @@ function FinanceDashboard({
             <header className="gd-view-head">
               <div><h1>{current.label}</h1><p>{current.description}</p></div>
               <div className="gd-view-actions">
-                <MonthNav month={month} setMonth={setMonth} maxMonth={currentMonth} />
+                {view !== "investimentos" && view !== "cambio" && <MonthNav month={month} setMonth={setMonth} maxMonth={currentMonth} />}
+                {view === "investimentos" && <button type="button" className="gd-secondary" onClick={() => setModal({ kind: "settings" })}><Settings2 aria-hidden="true" />Chave da brapi</button>}
+                {view === "cambio" && <button type="button" className="gd-primary" onClick={() => setModal({ kind: "tx", prefill: { currency: "USD", type: "expense", method: "Cartão de crédito" } })} disabled={!canWrite}><Plus aria-hidden="true" />Gasto em dólar</button>}
                 {view === "transacoes" && <>
                   <button type="button" className="gd-secondary" onClick={exportCsv} disabled={!stats(month).txs.length || !store.saveFile}><ArrowDownToLine aria-hidden="true" />Exportar CSV</button>
                   <button type="button" className="gd-primary" onClick={addTx} disabled={!canWrite}><Plus aria-hidden="true" />Nova transação</button>
@@ -1298,7 +1336,13 @@ function FinanceDashboard({
                   </div>
                 </section>
                 : <>
-                  {view === "overview" && <OverviewView {...viewProps} />}
+                  {view === "overview" && <div className="gd-stack-v">
+                    <NetWorthPanel data={data} market={market} open={selectView} editSettings={() => setModal({ kind: "settings" })} />
+                    <OverviewView {...viewProps} />
+                  </div>}
+                  {view === "investimentos" && <InvestmentsView data={data} market={market} editHolding={h => setModal({ kind: "holding", holding: h })}
+                    addHolding={ticker => setModal({ kind: "holding", ticker })} editSettings={() => setModal({ kind: "settings" })} />}
+                  {view === "cambio" && <FxView data={data} market={market} saveMeta={m => saveMeta(m, "Salvo")} addForeignTx={prefill => setModal({ kind: "tx", prefill })} />}
                   {view === "transacoes" && <TransactionsView {...viewProps} />}
                   {view === "orcamentos" && <BudgetsView {...viewProps} saveBudgets={saveBudgets} />}
                   {view === "relatorios" && <ReportsView {...viewProps} />}
@@ -1332,7 +1376,11 @@ function FinanceDashboard({
 
     {notice && <div className="gd-notice" role="status">{notice}</div>}
 
-    {modal?.kind === "tx" && <TxDialog key={modal.tx?.id ?? "new"} tx={modal.tx} presetType={modal.presetType} close={() => setModal(null)} save={saveTx} remove={removeTx} />}
+    {modal?.kind === "tx" && <TxDialog key={modal.tx?.id ?? "new"} tx={modal.tx} prefill={modal.prefill} presetType={modal.presetType} market={market} settings={data.settings}
+      close={() => setModal(null)} save={saveTx} remove={removeTx} />}
+    {modal?.kind === "holding" && <HoldingDialog key={modal.holding?.id ?? modal.ticker ?? "new"} holding={modal.holding} ticker={modal.ticker} market={market}
+      close={() => setModal(null)} save={saveHolding} remove={removeHolding} />}
+    {modal?.kind === "settings" && <SettingsDialog settings={data.settings} close={() => setModal(null)} save={saveSettings} />}
     {modal?.kind === "alerts" && <Dialog title="Alertas de orçamento" close={() => setModal(null)}>
       <div className="gd-quick-list">
         {alerts.map(({ c, spent, limit }) => <button type="button" key={c.id} onClick={() => { setModal(null); setMonth(currentMonth); selectView("orcamentos"); }}>
